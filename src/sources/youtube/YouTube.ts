@@ -1766,6 +1766,8 @@ export default class YouTubeSource {
     itag?: number | null,
     forceRefresh = false
   ): Promise<TrackUrlData | null> {
+    if (decodedTrack?.isStream) return null
+
     const key = `${decodedTrack?.identifier || ''}:${decodedTrack?.title || ''}:${decodedTrack?.author || ''}`
     if (this.mirrorFallbackInFlight.has(key)) return null
 
