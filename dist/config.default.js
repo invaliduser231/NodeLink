@@ -61,9 +61,9 @@ export const config = {
             cpuPenaltyLimit: 0.85
         },
         endpoint: {
-            patchEnabled: true,
+            patchEnabled: false,
             allowExternalPatch: false,
-            code: 'CAPYBARA'
+            code: ''
         }
     },
     logging: {
@@ -316,6 +316,7 @@ export const config = {
             quality: 'high',
             encryption: 'aead_xchacha20_poly1305_rtpsize',
             resamplingQuality: 'best',
+            opusComplexity: 6,
             loudnessNormalizer: false,
             lookaheadMs: 5,
             gateThresholdLUFS: -60,
@@ -757,6 +758,15 @@ export const config = {
             enabled: true
         },
         twitch: {
+            enabled: true
+        },
+        chzzk: {
+            enabled: true
+        },
+        zingmp3: {
+            enabled: true
+        },
+        qqmusic: {
             enabled: true
         },
         nicovideo: {

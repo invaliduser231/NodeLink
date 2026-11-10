@@ -9,6 +9,7 @@ import type {
   TrackUrlResult,
   WorkerNodeLink
 } from '../typings/sources/source.types.ts'
+import type { SourceTestCase } from '../typings/sources/test.types.ts'
 import type {
   BestMatchCandidate,
   HttpRequestHeaders,
@@ -637,6 +638,89 @@ interface DeezerSourceManager {
  * Deezer source with typed REST/gateway payloads and stricter stream cleanup.
  */
 export default class DeezerSource {
+  /**
+   * Declarative test suite for validating Deezer source behavior.
+   * @public
+   */
+  public static readonly _TESTS: SourceTestCase[] = [
+    {
+      id: 'deezer.track.resolve',
+      name: 'Deezer Track URL resolution',
+      input: {
+        type: 'resolve',
+        value: 'https://www.deezer.com/track/138547415'
+      },
+      expect: {
+        result: { type: 'track' },
+        metadata: {
+          title: { op: 'matches', value: 'Creep' },
+          author: { op: 'matches', value: 'Radiohead' },
+          isrc: { op: 'matches', value: 'GBAYE9200070' },
+          sourceName: { op: 'equals', value: 'deezer' }
+        }
+      }
+    },
+    {
+      id: 'deezer.album.resolve',
+      name: 'Deezer Album URL resolution',
+      input: {
+        type: 'resolve',
+        value: 'https://www.deezer.com/album/302127'
+      },
+      expect: {
+        result: { type: 'playlist' },
+        collection: { minItems: 10 },
+        metadata: {
+          author: { op: 'matches', value: 'Daft Punk' }
+        }
+      }
+    },
+    {
+      id: 'deezer.playlist.resolve',
+      name: 'Deezer Playlist URL resolution',
+      input: {
+        type: 'resolve',
+        value: 'https://www.deezer.com/playlist/908622995'
+      },
+      expect: {
+        result: { type: 'playlist' },
+        collection: { minItems: 20 }
+      }
+    },
+    {
+      id: 'deezer.search.dzsearch',
+      name: 'Deezer Search query (dzsearch:)',
+      input: {
+        type: 'search',
+        value: 'Radiohead Creep',
+        searchType: 'dzsearch'
+      },
+      expect: {
+        result: { type: 'search' },
+        collection: { minItems: 1 },
+        metadata: {
+          title: { op: 'matches', value: 'Creep' }
+        }
+      }
+    },
+    {
+      id: 'deezer.search.dzisrc',
+      name: 'Deezer ISRC search (dzisrc:)',
+      input: {
+        type: 'search',
+        value: 'GBAYE9200070',
+        searchType: 'dzisrc'
+      },
+      expect: {
+        result: { type: 'search' },
+        collection: { minItems: 1 },
+        metadata: {
+          isrc: { op: 'matches', value: 'GBAYE9200070' }
+        }
+      }
+    }
+  ]
+
   /**
    * Runtime worker context used by the source implementation.
    */

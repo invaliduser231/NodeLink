@@ -72,8 +72,7 @@ function isWebmYouTubePlayback(
   const itag = data?.additionalData?.itag
   if (typeof itag === 'number') return YOUTUBE_WEBM_ITAGS.has(itag)
   const format = data?.format
-  if (typeof format === 'string')
-    return format.toLowerCase().includes('webm')
+  if (typeof format === 'string') return format.toLowerCase().includes('webm')
   if (typeof format?.itag === 'number')
     return YOUTUBE_WEBM_ITAGS.has(format.itag)
   return true
@@ -595,13 +594,19 @@ export class Player {
         guildId: this.guildId,
         voice: structuredClone(this.voice)
       })
-      if (this.track && this.isPaused && this.connection?.audioStream) {
-        this.isPaused = false
+      if (this.track && !this.isPaused && this.connection?.audioStream) {
         this.connection.unpause?.('reconnected')
         logger(
           'debug',
           'Player',
-          `Unpaused track on reconnection for guild ${this.guildId}`
+          `Resumed audio transmission on reconnection for guild ${this.guildId}`
+        )
+      } else if (this.track && this.isPaused && this.connection?.audioStream) {
+        this.connection.pause?.('requested')
+        logger(
+          'debug',
+          'Player',
+          `Preserved paused state on reconnection for guild ${this.guildId}`
         )
       }
     } else if (state.status === 'connecting') {
@@ -731,6 +736,8 @@ export class Player {
         this._emitTrackEnd(EndReasons.GAPLESS)
 
         this.track = nextTrack
+        this._isRecovering = false
+        this._isSeeking = false
         this.nextTrack = null
         this.nextResource = null
         this.streamInfo = nextStreamInfo
@@ -794,6 +801,14 @@ export class Player {
       (['requested', 'reconnected', 'unpaused'].includes(state.reason ?? '') ||
         this._pendingTrackStartFade)
     ) {
+      if (
+        this.isPaused &&
+        (state.reason === 'reconnected' || state.reason === 'unpaused')
+      ) {
+        this.connection?.pause?.('requested')
+        return
+      }
+
       const wasResuming = this._isResuming
       this._isResuming = false
       this.isPaused = false
@@ -804,7 +819,7 @@ export class Player {
           startPosition: this._pausedAtPosition ?? this._realPosition()
         })
         this._pausedAtPosition = undefined
-      } else if (!this._isRestoring) {
+      } else if (!this._isRestoring && state.reason !== 'reconnected') {
         this._lyricsBasePackets =
           this.connection?.statistics?.packetsExpected ?? 0
         this._fading('trackStart')
@@ -885,7 +900,9 @@ export class Player {
         )
         severity = 'suspicious'
         cause = 'VOICE_STATE_TIMEOUT'
-      } else if (error.message.includes('Voice WS closed with reconnect code')) {
+      } else if (
+        error.message.includes('Voice WS closed with reconnect code')
+      ) {
         logger(
           'warn',
           'Player',
@@ -970,6 +987,8 @@ export class Player {
     this.nextResourceIsCrossfade = false
 
     this.track = null
+    this._isRecovering = false
+    this._isSeeking = false
     this.holoTrack = null
     this.isPaused = false
     this.position = 0
@@ -1630,9 +1649,12 @@ export class Player {
 
           const isStream = this.track.info.isStream
           const recoveryPosition = isStream ? 0 : this._lastPosition
+          const recoveryTrack = this.track
 
           this.seek(recoveryPosition, this.track.endTime, true)
             .then((success) => {
+              /* INFO: Recovery belongs to the track that started it, even when the replacement plays the same song. */
+              if (this.destroying || this.track !== recoveryTrack) return
               if (success) {
                 logger(
                   'info',
@@ -1656,6 +1678,7 @@ export class Player {
               this._isRecovering = false
             })
             .catch((err: Error) => {
+              if (this.destroying || this.track !== recoveryTrack) return
               logger(
                 'error',
                 'Player',
@@ -1940,18 +1963,22 @@ export class Player {
 
   private async _startPlayback(startTime = 0): Promise<boolean> {
     if (!this.track) return false
+    const playbackTrack = this.track
 
     const trackInfo: TrackInfoExtended = {
       ...this.track.info,
       audioTrackId: this.track.audioTrackId
     }
 
-    const urlData = await this.nodelink.sources.getTrackUrl(
-      trackInfo,
-      undefined,
-      this._isRecovering
-    )
-    if (!this.track) return false
+    const urlData = await this.nodelink.sources
+      .getTrackUrl(trackInfo, undefined, this._isRecovering)
+      .catch((error) => {
+        if (this.destroying || this.track !== playbackTrack) return null
+        throw error
+      })
+    /* INFO: URL resolution may finish after a replacement track has already started. */
+    if (!urlData || this.destroying || this.track !== playbackTrack)
+      return false
 
     if (
       urlData.newTrack?.info &&
@@ -1980,8 +2007,11 @@ export class Player {
       'start-playback',
       'trackStartArm',
       `Playing resource for guild ${this.guildId}`
-    )
-    if (!result) return false
+    ).catch((error) => {
+      if (this.destroying || this.track !== playbackTrack) return false
+      throw error
+    })
+    if (this.destroying || this.track !== playbackTrack || !result) return false
 
     this._fading('trackEndSchedule', { startPosition: startTime || 0 })
     this._stuckTime = 0
@@ -2036,6 +2066,7 @@ export class Player {
           `[SponsorBlock][${this.guildId}] Initiating segment fetch for video ${videoId}`
         )
         const { fetchSponsorBlockSegments } = await import('../utils.ts')
+        if (this.destroying || this.track !== playbackTrack) return false
         fetchSponsorBlockSegments(
           videoId,
           this.sponsorBlock.categories,
@@ -2043,11 +2074,7 @@ export class Player {
           sbConfig?.api
         )
           .then((segments) => {
-            if (
-              this.destroying ||
-              !this.track ||
-              this.track.info.identifier !== videoId
-            ) {
+            if (this.destroying || this.track !== playbackTrack) {
               logger(
                 'debug',
                 'Player',
@@ -2094,7 +2121,7 @@ export class Player {
    * Starts playback for the provided track payload.
    *
    * @param payload - Track data plus playback options.
-   * @param payload.noReplace - When true, keeps current track if already playing.
+   * @param payload.noReplace - When true, keeps the currently loaded track.
    * @param payload.startTime - Initial seek position in milliseconds.
    * @param payload.endTime - Optional end time to truncate playback.
    * @returns True when the request is accepted (actual start is async).
@@ -2113,6 +2140,15 @@ export class Player {
       'Player',
       `[Action: play] Method invoked for guild ${this.guildId} with track ${info.identifier}`
     )
+    /* INFO: replaces even an identical track unless noReplace protects the loaded track, including pending playback. Compatibility reasons. */
+    if (noReplace && this.track) {
+      logger(
+        'debug',
+        'Player',
+        `play() aborted for guild ${this.guildId} due to noReplace=true and a loaded track`
+      )
+      return false
+    }
     return new Promise((resolve) => {
       this.isUpdatingTrack = true
 
@@ -2134,37 +2170,15 @@ export class Player {
           track: info
         })
 
-        const isAlreadyPlaying =
-          (!!this.track?.info.identifier &&
-            this.track.info.identifier === info.identifier) ||
-          (!!this.track?.encoded && this.track.encoded === encoded)
-
-        if (this.track && this.connection?.audioStream && isAlreadyPlaying) {
-          logger(
-            'info',
-            'Player',
-            `play() for guild ${this.guildId} adopted (already playing/transitioning ${info.identifier})`
-          )
-          this.isUpdatingTrack = false
-          return resolve(true)
-        }
-
-        if (noReplace && this.track && this.connection?.audioStream) {
-          logger(
-            'debug',
-            'Player',
-            `play() aborted for guild ${this.guildId} due to noReplace=true and player is active`
-          )
-          this.isUpdatingTrack = false
-          return resolve(false)
-        }
-
         if (this.track) {
           this._emitTrackEnd(EndReasons.REPLACED)
           this._cleanupCurrentAudioStream('track-replaced')
         }
 
         this._lastStreamDataTime = 0
+        /* INFO: New tracks start with their own operation state; stale callbacks no longer reset these flags. */
+        this._isRecovering = false
+        this._isSeeking = false
         this.track = {
           encoded,
           info,
@@ -2185,6 +2199,7 @@ export class Player {
           return resolve(true)
         }
 
+        const playbackTrack = this.track
         this._startPlayback(
           startTime !== undefined
             ? startTime === 0 && this.position < 1000
@@ -2194,7 +2209,7 @@ export class Player {
         )
           .catch((err) => this._onError(err))
           .finally(() => {
-            this.isUpdatingTrack = false
+            if (this.track === playbackTrack) this.isUpdatingTrack = false
           })
 
         return resolve(true)
@@ -2391,7 +2406,7 @@ export class Player {
       this._onError(e as Error)
       return false
     } finally {
-      this._isSeeking = false
+      if (this.track === seekTrack) this._isSeeking = false
     }
   }
 
@@ -2546,11 +2561,15 @@ export class Player {
     position: number,
     endTime?: number
   ): Promise<boolean> {
+    if (!this.track) return false
+    const seekTrack = this.track
     if (this.nodelink.options?.playback.mix?.enabled !== false) {
       await this._ensureAudioMixer()
+      if (this.destroying || this.track !== seekTrack) return false
     }
 
     await getStreamProcessor()
+    if (this.destroying || this.track !== seekTrack) return false
     const seekResourceFactory = createSeekeableAudioResource
     if (!seekResourceFactory) {
       return this._legacySeek(position, endTime)
@@ -2603,6 +2622,7 @@ export class Player {
             undefined,
             true
           )
+          if (this.destroying || this.track !== seekTrack) return false
           if (!fresh.exception && fresh.url && this.track) {
             const oldUrl = url as string
             this.streamInfo = {
@@ -2630,6 +2650,7 @@ export class Player {
           )
         }
       }
+      if (this.destroying || this.track !== seekTrack) return false
       if (!url) return false
 
       const resourceResult = await seekResourceFactory(
@@ -2646,6 +2667,11 @@ export class Player {
         this.loudnessNormalizer,
         this._getCrossfadeConfig() !== null
       )
+
+      if (this.destroying || this.track !== seekTrack) {
+        if (!('exception' in resourceResult)) resourceResult.destroy()
+        return false
+      }
 
       if (
         (
@@ -2687,6 +2713,10 @@ export class Player {
         'playerStateChange',
         (s: VoicePlayerState) => s.status === 'playing'
       )
+      if (this.destroying || this.track !== seekTrack) {
+        resource.destroy()
+        return false
+      }
       if (oldStream) {
         oldStream.destroy()
       }
@@ -2703,6 +2733,8 @@ export class Player {
 
       return true
     } catch (e) {
+      /* INFO: A failed seek for the previous track must not start a legacy seek on its replacement. */
+      if (this.destroying || this.track !== seekTrack) return false
       const err = e as Error
       logger(
         'error',
@@ -2730,6 +2762,7 @@ export class Player {
     endTime?: number
   ): Promise<boolean> {
     if (!this.track) return false
+    const seekTrack = this.track
     if (
       position < 0 ||
       (this.track.info.length > 0 && position > this.track.info.length)
@@ -2755,7 +2788,7 @@ export class Player {
       undefined,
       this._isRecovering
     )
-    if (!this.track) return false
+    if (this.destroying || this.track !== seekTrack) return false
     this.streamInfo = { ...urlData, trackInfo: this.track.info }
 
     if (urlData.exception) {
@@ -2779,6 +2812,7 @@ export class Player {
       } catch {}
     }
 
+    if (this.destroying || this.track !== seekTrack) return false
     if (!this.connection || !this._isVoiceReady()) {
       this._onError(
         new Error(
@@ -2794,6 +2828,11 @@ export class Player {
       urlData,
       position
     )
+    /* INFO: A resource fetched for the old track must be released without replacing the current pipeline. */
+    if (this.destroying || this.track !== seekTrack) {
+      if (!('exception' in fetched)) fetched.stream.destroy()
+      return false
+    }
     if ('exception' in fetched) {
       const err = new Error(fetched.exception.message)
       this._onError(err)
@@ -2831,6 +2870,7 @@ export class Player {
       (s: VoicePlayerState) => s.status === 'playing'
     )
 
+    if (this.destroying || this.track !== seekTrack) return false
     this._lyricsBasePosition = position
     this._lyricsBasePackets = this.connection?.statistics?.packetsExpected ?? 0
 
@@ -3244,10 +3284,10 @@ export class Player {
   }
 
   /**
-   * Applies audio filters to the active stream.
+   * Stores audio filters and applies them to any active stream.
    *
    * @param filters - Filter payload that replaces the active filter set.
-   * @returns True when filters applied; false if player inactive.
+   * @returns True when filters accepted; false if player is being destroyed.
    */
   public setFilters(filters: FiltersState): boolean {
     logger(
@@ -3255,11 +3295,11 @@ export class Player {
       'Player',
       `[Action: setFilters] Method invoked for guild ${this.guildId}`
     )
-    if (this.destroying || !this.track) {
+    if (this.destroying) {
       logger(
         'debug',
         'Player',
-        `[Action: setFilters] Aborted for guild ${this.guildId}: destroying=${this.destroying}, hasTrack=${!!this.track}`
+        `[Action: setFilters] Aborted for guild ${this.guildId}: player is being destroyed`
       )
       return false
     }
@@ -3359,6 +3399,7 @@ export class Player {
       }
     }
 
+    /* INFO: Idle players retain accepted filters so the next audio resource inherits them. */
     this.filters = { ...this.filters, filters: newFilterSettings }
 
     if (this.connection?.audioStream) {
@@ -3437,8 +3478,13 @@ export class Player {
     if (this.destroying) return
 
     const { sessionId, token, endpoint, channelId } = voicePayload
+    const channelChanged =
+      channelId != null &&
+      this.voice.channelId != null &&
+      this.voice.channelId !== channelId
 
     let changed = false
+    let serverChanged = false
     if (sessionId !== undefined && this.voice.sessionId !== sessionId) {
       this.voice.sessionId = sessionId
       changed = true
@@ -3446,14 +3492,31 @@ export class Player {
     if (token !== undefined && this.voice.token !== token) {
       this.voice.token = token
       changed = true
+      serverChanged = true
     }
     if (endpoint !== undefined && this.voice.endpoint !== endpoint) {
       this.voice.endpoint = endpoint
       changed = true
+      serverChanged = true
     }
     if (channelId !== undefined && this.voice.channelId !== channelId) {
       this.voice.channelId = channelId
       changed = true
+    }
+
+    /*
+      INFO: Channel state can arrive before fresh server credentials. Reconnecting
+        now would pair the new DAVE group with the previous channel's server.
+      SOURCES:
+        - https://docs.discord.com/developers/topics/voice-connections#retrieving-voice-server-information
+    */
+    if (channelChanged && !serverChanged && this.connection && !force) {
+      logger(
+        'debug',
+        'Player',
+        `Waiting for updated voice server credentials after channel move for guild ${this.guildId}`
+      )
+      return
     }
 
     if (this.voice.sessionId && this.voice.token && this.voice.endpoint) {
@@ -3508,8 +3571,12 @@ export class Player {
       })
       this.connection?.connect(async () => {
         if (this.destroying) return
-        if (this.connection?.audioStream && !this.isPaused) {
-          this.connection.unpause?.('reconnected')
+        if (this.connection?.audioStream) {
+          if (!this.isPaused) {
+            this.connection.unpause?.('reconnected')
+          } else {
+            this.connection.pause?.('requested')
+          }
         }
 
         if (
@@ -4814,6 +4881,8 @@ export class Player {
     }
 
     this.track = promotedTrack
+    this._isRecovering = false
+    this._isSeeking = false
     this.nextTrack = null
     this.nextResource = null
     this.nextStreamInfo = null

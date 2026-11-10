@@ -2,6 +2,8 @@ import type { AdmissionConfig } from '../admission/admission.types.ts'
 import type { DosProtectionConfig } from '../api/dosProtection.types.ts'
 import type { RateLimitConfig } from '../api/rateLimit.types.ts'
 import type { RoutePlannerIpBlockEntry } from '../api/routeplanner.types.ts'
+import type { MusixmatchConfig } from '../lyrics/musixmatch.types.ts'
+import type { SourceHealthConfig } from '../sources/sourceHealth.types.ts'
 
 /**
  * Selection of the internal engine used for networking and protocol handling.
@@ -217,6 +219,9 @@ export interface SpotifySourceConfig {
 
   /** The 'sp_dc' cookie for mobile token generation. */
   sp_dc: string
+
+  /** If true, extracts cover art color palettes for single tracks. Default: false. */
+  extractColors?: boolean
 }
 
 /**
@@ -901,6 +906,25 @@ export interface SourcesRegistry {
   /** Twitch stream/clip. */
   twitch: FeatureToggle
 
+  /** Naver Chzzk live stream/VOD/clip. */
+  chzzk: FeatureToggle
+
+  /** Zing MP3 music and playlist streaming. */
+  zingmp3: FeatureToggle & {
+    /** Optional custom Vietnam IPv4 address used in X-Forwarded-For headers. */
+    vietnamIp?: string
+  }
+
+  /** QQ Music music, album, playlist, and toplist streaming. */
+  qqmusic: FeatureToggle & {
+    /** Optional cookie string for VIP credentials. */
+    cookie?: string
+    /** Optional QQ User Identification Number (UIN). */
+    uin?: string | number
+    /** Optional QQ Music keyst token for authenticated API calls. */
+    qmKeyst?: string
+  }
+
   /** NicoVideo resolution. */
   nicovideo: FeatureToggle
 
@@ -1227,6 +1251,7 @@ export interface NodelinkConfig {
   rateLimit: SecuritySection['rateLimit']
   dosProtection: SecuritySection['dosProtection']
   admission?: AdmissionConfig
+  sourceHealth?: SourceHealthConfig
   trustProxy: boolean
   network: NetworkSection
   search: {
@@ -1257,6 +1282,7 @@ export interface NodelinkConfig {
       quality: string
       encryption: string
       resamplingQuality: string
+      opusComplexity?: number
       loudnessNormalizer: boolean
       lookaheadMs: number
       gateThresholdLUFS: number
@@ -1317,6 +1343,8 @@ export interface NodelinkConfig {
     fallbackSource: string
     /** Ordered lyrics providers tried after the track's native provider. */
     preferredSources?: string[]
+    /** Musixmatch lyrics provider configuration. */
+    musixmatch?: MusixmatchConfig
     [source: string]: unknown
   }
 

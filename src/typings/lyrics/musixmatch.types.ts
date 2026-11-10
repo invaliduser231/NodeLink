@@ -3,6 +3,16 @@
  * @module typings/lyrics/musixmatch.types
  */
 
+import type { HttpProxyConfig } from '../utils.types.ts'
+
+export type { HttpProxyConfig }
+
+/**
+ * Single proxy configuration definition.
+ * @public
+ */
+export type MusixmatchProxyConfig = HttpProxyConfig | string
+
 /**
  * Musixmatch-specific configuration options
  * @public
@@ -13,6 +23,9 @@ export interface MusixmatchConfig {
 
   /** Optional signature secret for manual token authentication */
   signatureSecret?: string
+
+  /** Optional dedicated proxy URL, config, or rotating array of proxies to route Musixmatch requests */
+  proxy?: MusixmatchProxyConfig | MusixmatchProxyConfig[]
 }
 
 /**
@@ -50,6 +63,37 @@ export interface CredentialManager {
 }
 
 /**
+ * Snapshot representation of a proxy target.
+ * @public
+ */
+export interface ProxySnapshotLike {
+  /** Target proxy server parameters */
+  target: {
+    url: string
+    protocol?: string
+    username?: string
+    password?: string
+  }
+}
+
+/**
+ * Proxy manager contract for selecting available proxies.
+ * @public
+ */
+export interface ProxyManagerLike {
+  /** Selects the optimal proxy target for a given provider */
+  getBestProxy: (sourceName: string) => ProxySnapshotLike | undefined
+
+  /** Reports request health feedback for the selected proxy */
+  report?: (
+    proxyUrl: string,
+    success: boolean,
+    statusCode: number,
+    latencyMs?: number
+  ) => void
+}
+
+/**
  * Minimal NodeLink instance shape required by MusixmatchLyrics
  * @public
  */
@@ -59,6 +103,9 @@ export interface NodelinkInstanceForMusixmatch {
 
   /** Credential manager for token persistence */
   credentialManager: CredentialManager
+
+  /** Proxy manager for selecting available proxies */
+  proxyManager?: ProxyManagerLike
 }
 
 /**

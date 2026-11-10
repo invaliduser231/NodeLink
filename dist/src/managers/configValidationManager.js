@@ -260,6 +260,15 @@ export default class ConfigValidationManager {
                             },
                             encryption: { type: 'string', optional: true },
                             resamplingQuality: { type: 'string', optional: true },
+                            opusComplexity: {
+                                type: 'number',
+                                integer: true,
+                                min: 0,
+                                max: 10,
+                                optional: true,
+                                /* INFO: Normalize optional null values before they reach native codec controls. */
+                                default: () => undefined
+                            },
                             loudnessNormalizer: { type: 'boolean', optional: true },
                             fading: { type: 'object', optional: true },
                             crossfade: {
@@ -378,6 +387,9 @@ export default class ConfigValidationManager {
                     instagram: { type: 'object', optional: true },
                     kwai: { type: 'object', optional: true },
                     twitch: { type: 'object', optional: true },
+                    chzzk: { type: 'object', optional: true },
+                    zingmp3: { type: 'object', optional: true },
+                    qqmusic: { type: 'object', optional: true },
                     nicovideo: { type: 'object', optional: true },
                     reddit: { type: 'object', optional: true },
                     tumblr: { type: 'object', optional: true },

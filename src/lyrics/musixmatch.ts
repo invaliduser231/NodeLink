@@ -6,6 +6,7 @@ import type {
   CacheEntry,
   FetchedLyrics,
   FormattedLyrics,
+  HttpProxyConfig,
   LyricsLine,
   LyricsResult,
   MxmMacroBody,
@@ -217,6 +218,7 @@ export default class MusixmatchLyrics {
   private cache: Map<string, CacheEntry<LyricsResult>>
   private cacheCleanup: ReturnType<typeof setInterval> | null
   private tokenFile: string
+  private proxyIndex: number = 0
 
   constructor(nodelink: NodelinkInstanceForMusixmatch) {
     this.nodelink = nodelink
@@ -251,6 +253,24 @@ export default class MusixmatchLyrics {
           'info',
           'Lyrics',
           'Loaded Musixmatch token from CredentialManager'
+        )
+      }
+    }
+
+    const proxyConfig = this.nodelink.options.lyrics?.musixmatch?.proxy
+    if (Array.isArray(proxyConfig) && proxyConfig.length > 0) {
+      logger(
+        'info',
+        'Lyrics',
+        `Musixmatch configured with ${proxyConfig.length} rotating proxies`
+      )
+    } else {
+      const proxy = this._getProxy()
+      if (proxy) {
+        logger(
+          'info',
+          'Lyrics',
+          `Musixmatch configured with proxy: ${proxy.url}`
         )
       }
     }
@@ -351,33 +371,102 @@ export default class MusixmatchLyrics {
     return cookie ? { cookie } : {}
   }
 
-  private async _fetchToken(): Promise<string> {
-    const url = _buildUrl(ENDPOINTS.TOKEN, { app_id: APP_ID })
-    const { statusCode, headers, body } = await http1makeRequest(url, {
-      method: 'GET',
-      headers: {
-        accept: '*/*',
-        'accept-language': 'en',
-        'user-agent': DEFAULT_UA
+  /**
+   * Resolves the proxy configuration for outbound Musixmatch requests.
+   * Supports round-robin rotation for proxy arrays, with automatic fallback
+   * to the global ProxyManager pool.
+   *
+   * @param rotate - Whether to force advancing to the next proxy in the array.
+   * @returns Proxy settings or undefined if no proxy is configured.
+   * @internal
+   */
+  private _getProxy(rotate = false): HttpProxyConfig | undefined {
+    const customProxy = this.nodelink.options.lyrics?.musixmatch?.proxy
+    if (customProxy) {
+      if (Array.isArray(customProxy)) {
+        if (customProxy.length === 0) return undefined
+        if (rotate) {
+          this.proxyIndex = (this.proxyIndex + 1) % customProxy.length
+        }
+        const item = customProxy[this.proxyIndex % customProxy.length]
+        if (!item) return undefined
+        return typeof item === 'string' ? { url: item } : item
       }
-    })
 
-    if (headers?.['set-cookie']) {
-      this._parseCookies(headers['set-cookie'])
+      if (typeof customProxy === 'string') {
+        return { url: customProxy }
+      }
+      return customProxy
     }
 
-    if (statusCode !== 200) throw new HttpError(statusCode ?? 0)
+    const proxySnapshot = this.nodelink.proxyManager?.getBestProxy('musixmatch')
+    if (proxySnapshot?.target?.url) {
+      return {
+        url: proxySnapshot.target.url,
+        username: proxySnapshot.target.username,
+        password: proxySnapshot.target.password
+      }
+    }
 
-    const parsed = typeof body === 'string' ? JSON.parse(body) : body
-    const header = parsed?.message?.header
-    const token = parsed?.message?.body?.user_token
+    return undefined
+  }
 
-    if (header?.status_code !== 200)
-      throw new MxmApiError(header?.status_code ?? 0, header?.hint)
+  /**
+   * Reports health metrics of a used proxy back to the ProxyManager.
+   * @internal
+   */
+  private _reportProxy(
+    proxy: HttpProxyConfig | undefined,
+    success: boolean,
+    statusCode: number
+  ): void {
+    if (!proxy?.url || !this.nodelink.proxyManager?.report) return
+    this.nodelink.proxyManager.report(proxy.url, success, statusCode)
+  }
 
-    if (!token) throw new MxmApiError(0, header?.hint || 'No token in response')
+  private async _fetchToken(): Promise<string> {
+    const url = _buildUrl(ENDPOINTS.TOKEN, { app_id: APP_ID })
+    const proxy = this._getProxy()
+    try {
+      const { statusCode, headers, body } = await http1makeRequest(url, {
+        method: 'GET',
+        headers: {
+          accept: '*/*',
+          'accept-language': 'en',
+          'user-agent': DEFAULT_UA
+        },
+        proxy
+      })
 
-    return token
+      if (headers?.['set-cookie']) {
+        this._parseCookies(headers['set-cookie'])
+      }
+
+      if (statusCode !== 200) {
+        this._reportProxy(proxy, false, statusCode ?? 0)
+        throw new HttpError(statusCode ?? 0)
+      }
+
+      const parsed = typeof body === 'string' ? JSON.parse(body) : body
+      const header = parsed?.message?.header
+      const token = parsed?.message?.body?.user_token
+
+      if (header?.status_code !== 200) {
+        this._reportProxy(proxy, false, header?.status_code ?? 0)
+        throw new MxmApiError(header?.status_code ?? 0, header?.hint)
+      }
+
+      if (!token) {
+        this._reportProxy(proxy, false, 0)
+        throw new MxmApiError(0, header?.hint || 'No token in response')
+      }
+
+      this._reportProxy(proxy, true, 200)
+      return token
+    } catch (err) {
+      this._reportProxy(proxy, false, err instanceof HttpError ? err.status : 0)
+      throw err
+    }
   }
 
   private async _resetToken(hard = false): Promise<void> {
@@ -489,13 +578,15 @@ export default class MusixmatchLyrics {
 
     if (this.useManualToken) url = this._signUrl(url)
 
+    const proxy = this._getProxy()
     const { statusCode, headers, body } = await http1makeRequest(url, {
       method: 'GET',
       headers: {
         accept: 'application/json',
         'user-agent': DEFAULT_UA,
         ...this._cookieHeader()
-      }
+      },
+      proxy
     })
 
     if (!this.useManualToken && headers?.['set-cookie']) {
@@ -507,6 +598,7 @@ export default class MusixmatchLyrics {
     const apiHint = parsed?.message?.header?.hint
 
     if (isAuthCode(statusCode ?? 0) || isAuthCode(apiStatus)) {
+      this._reportProxy(proxy, false, statusCode ?? 403)
       if (!this.useManualToken) {
         const isCaptcha = apiHint?.toLowerCase().includes('captcha')
         await this._resetToken(!!isCaptcha)
@@ -518,6 +610,7 @@ export default class MusixmatchLyrics {
           guid: this.guid
         })
 
+        const retryProxy = this._getProxy(true)
         const {
           statusCode: retryStatus,
           headers: retryHeaders,
@@ -528,7 +621,8 @@ export default class MusixmatchLyrics {
             accept: 'application/json',
             'user-agent': DEFAULT_UA,
             ...this._cookieHeader()
-          }
+          },
+          proxy: retryProxy
         })
 
         if (retryHeaders?.['set-cookie']) {
@@ -540,15 +634,24 @@ export default class MusixmatchLyrics {
         if (
           retryStatus !== 200 ||
           retryParsed?.message?.header?.status_code !== 200
-        )
+        ) {
+          this._reportProxy(retryProxy, false, retryStatus ?? 0)
           return null
+        }
 
+        this._reportProxy(retryProxy, true, 200)
         return retryParsed.message.body
       }
       return null
     }
 
-    return statusCode === 200 && apiStatus === 200 ? parsed.message.body : null
+    if (statusCode === 200 && apiStatus === 200) {
+      this._reportProxy(proxy, true, 200)
+      return parsed.message.body
+    }
+
+    this._reportProxy(proxy, false, statusCode ?? 0)
+    return null
   }
 
   private async _fetchMacro(

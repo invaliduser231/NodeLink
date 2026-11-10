@@ -1,4 +1,4 @@
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import HLSHandler from '../../playback/hls/HLSHandler.js';
 import { capTotalTracks, encodeTrack, getBestMatch, http1makeRequest, logger, makeRequest } from '../../utils.js';
 import CipherManager from './CipherManager.js';
@@ -137,6 +137,679 @@ class YouTubeProxyManager {
  * @public
  */
 export default class YouTubeSource {
+    /**
+     * Declarative test suite covering all supported YouTube URL types, client variants,
+     * search protocols, recommendations, and playback validation.
+     */
+    static _TESTS = [
+        {
+            id: 'youtube.video.standard_film',
+            name: 'Full-length open movie standard playback',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/watch?v=eRsGyueVLvQ'
+            },
+            matrix: {
+                variants: [
+                    { id: 'Web', skip: { reason: 'SABR streaming skipped for now' } },
+                    { id: 'Android', skip: { reason: 'SABR streaming skipped for now' } },
+                    { id: 'IOS' },
+                    { id: 'TV' },
+                    { id: 'AndroidVR' },
+                    { id: 'VisionOs' }
+                ]
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'eRsGyueVLvQ' },
+                    title: { op: 'matches', value: 'Sintel' },
+                    author: { op: 'matches', value: 'Blender' },
+                    length: { op: 'between', min: 850000, max: 950000 }
+                },
+                stream: {
+                    required: true,
+                    download: 'complete',
+                    minBytes: 1000000,
+                    validFormats: [
+                        { container: 'webm', codec: 'opus' },
+                        { container: 'mp4', codec: 'aac' }
+                    ],
+                    decodeToEnd: true
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist'],
+                metadata: {
+                    length: { op: 'at-most', value: 0 }
+                }
+            }
+        },
+        {
+            id: 'youtube.video.standard_music',
+            name: 'Original music video standard playback',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/watch?v=K4DyBUG242c'
+            },
+            matrix: {
+                variants: [
+                    { id: 'Web', skip: { reason: 'SABR streaming skipped for now' } },
+                    { id: 'Android', skip: { reason: 'SABR streaming skipped for now' } },
+                    { id: 'IOS' },
+                    { id: 'TV' },
+                    { id: 'AndroidVR' },
+                    { id: 'VisionOs' }
+                ]
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'K4DyBUG242c' },
+                    title: { op: 'matches', value: 'On & On' },
+                    author: { op: 'matches', value: 'NoCopyrightSounds' },
+                    length: { op: 'between', min: 200000, max: 230000 }
+                },
+                stream: {
+                    required: true,
+                    download: 'complete',
+                    minBytes: 1000000,
+                    validFormats: [
+                        { container: 'webm', codec: 'opus' },
+                        { container: 'mp4', codec: 'aac' }
+                    ],
+                    decodeToEnd: true
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist'],
+                metadata: {
+                    length: { op: 'at-most', value: 0 }
+                }
+            }
+        },
+        {
+            id: 'youtube.video.short_url',
+            name: 'Shortened URL format resolution (youtu.be)',
+            input: {
+                type: 'resolve',
+                value: 'https://youtu.be/K4DyBUG242c'
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'K4DyBUG242c' },
+                    title: { op: 'matches', value: 'On & On' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.video.short_url_alt',
+            name: 'Alternative shortened URL format resolution (youtu.be)',
+            input: {
+                type: 'resolve',
+                value: 'https://youtu.be/7-rXQALDv-4'
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: '7-rXQALDv-4' },
+                    title: { op: 'matches', value: 'Sneaky Snitch' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.video.short_url_timestamp',
+            name: 'Shortened URL with timestamp parameter',
+            input: {
+                type: 'resolve',
+                value: 'https://youtu.be/eRsGyueVLvQ?t=15s'
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'eRsGyueVLvQ' },
+                    title: { op: 'matches', value: 'Sintel' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.video.complex_query',
+            name: 'Video URL with mixed query and tracking parameters',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/watch?v=41hv2tW5Lc4&t=30s&feature=shared&si=nodelink_test'
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: '41hv2tW5Lc4' },
+                    title: { op: 'matches', value: 'Tears of Steel' },
+                    author: { op: 'matches', value: 'Blender' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.video.complex_query_alt',
+            name: 'Alternative video URL with timestamp and channel parameters',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/watch?v=eRsGyueVLvQ&t=1m30s&ab_channel=Blender'
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'eRsGyueVLvQ' },
+                    title: { op: 'matches', value: 'Sintel' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.video.duplicate_param',
+            name: 'Multiple video ID parameters (preserve first ID)',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/watch?v=K4DyBUG242c&v=41hv2tW5Lc4'
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'K4DyBUG242c' },
+                    title: { op: 'matches', value: 'On & On' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.video.duplicate_param_alt',
+            name: 'Alternative duplicate video ID parameters (preserve first ID)',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/watch?v=7-rXQALDv-4&v=eRsGyueVLvQ'
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: '7-rXQALDv-4' },
+                    title: { op: 'matches', value: 'Sneaky Snitch' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.video.shorts',
+            name: 'YouTube Shorts playback',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/shorts/SysWMs3zfHg'
+            },
+            matrix: {
+                variants: [
+                    { id: 'Web', skip: { reason: 'SABR streaming skipped for now' } },
+                    { id: 'Android', skip: { reason: 'SABR streaming skipped for now' } },
+                    { id: 'IOS' }
+                ]
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'SysWMs3zfHg' },
+                    length: { op: 'at-least', value: 5000 }
+                },
+                stream: {
+                    required: true,
+                    download: 'complete',
+                    minBytes: 100000,
+                    validFormats: [
+                        { container: 'webm', codec: 'opus' },
+                        { container: 'mp4', codec: 'aac' }
+                    ],
+                    decodeToEnd: true
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist'],
+                metadata: {
+                    length: { op: 'at-most', value: 0 }
+                }
+            }
+        },
+        {
+            id: 'youtube.video.live_route',
+            name: 'Live route URL normalization (/live/)',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/live/qVv6vCqciTM'
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'qVv6vCqciTM' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.music.track_ncs',
+            name: 'YouTube Music track resolution and playback',
+            input: {
+                type: 'resolve',
+                value: 'https://music.youtube.com/watch?v=K4DyBUG242c'
+            },
+            matrix: {
+                variants: [
+                    { id: 'Android', skip: { reason: 'SABR streaming skipped for now' } },
+                    { id: 'IOS' }
+                ]
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'K4DyBUG242c' },
+                    title: { op: 'matches', value: 'On & On' }
+                },
+                stream: {
+                    required: true,
+                    download: 'complete',
+                    minBytes: 1000000,
+                    validFormats: [
+                        { container: 'webm', codec: 'opus' },
+                        { container: 'mp4', codec: 'aac' }
+                    ],
+                    decodeToEnd: true
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.music.track_bgm',
+            name: 'YouTube Music background score track resolution',
+            input: {
+                type: 'resolve',
+                value: 'https://music.youtube.com/watch?v=7-rXQALDv-4'
+            },
+            matrix: {
+                variants: [
+                    { id: 'Android', skip: { reason: 'SABR streaming skipped for now' } },
+                    { id: 'IOS' }
+                ]
+            },
+            expect: {
+                result: {
+                    type: 'track'
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: '7-rXQALDv-4' },
+                    title: { op: 'matches', value: 'Sneaky Snitch' }
+                },
+                stream: {
+                    required: true,
+                    download: 'complete',
+                    minBytes: 500000,
+                    validFormats: [
+                        { container: 'webm', codec: 'opus' },
+                        { container: 'mp4', codec: 'aac' }
+                    ],
+                    decodeToEnd: true
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'playlist']
+            }
+        },
+        {
+            id: 'youtube.playlist.standard',
+            name: 'YouTube Playlist collection',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 2,
+                    maxItems: 500,
+                    selectTrackForStream: 'first'
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'track']
+            }
+        },
+        {
+            id: 'youtube.playlist.selected_track_with_index',
+            name: 'YouTube Playlist with selected video ID and index parameter',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/watch?v=eHKoKmM-IgQ&list=PLKNR-cZEnyGX_yldhMWMAps-4rOSdzTvO&index=2'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 2,
+                    maxItems: 50,
+                    expectedSelectedTrack: 1
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'eHKoKmM-IgQ' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'track']
+            }
+        },
+        {
+            id: 'youtube.playlist.music_selected_track',
+            name: 'YouTube Music playlist with selected video ID',
+            input: {
+                type: 'resolve',
+                value: 'https://music.youtube.com/watch?v=MMvlxSupSVE&list=PLWmSicW7P1ks'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 20,
+                    maxItems: 150,
+                    expectedSelectedTrack: { op: 'at-least', value: 0 }
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'MMvlxSupSVE' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'track']
+            }
+        },
+        {
+            id: 'youtube.playlist.short_url_with_index',
+            name: 'Short youtu.be link with playlist and index parameter',
+            input: {
+                type: 'resolve',
+                value: 'https://youtu.be/eHKoKmM-IgQ?list=PLKNR-cZEnyGX_yldhMWMAps-4rOSdzTvO&index=2'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 2,
+                    maxItems: 50,
+                    expectedSelectedTrack: 1
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'eHKoKmM-IgQ' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'track']
+            }
+        },
+        {
+            id: 'youtube.playlist.conflict_video_priority',
+            name: 'Video ID takes precedence over conflicting index parameter',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/watch?v=eHKoKmM-IgQ&list=PLKNR-cZEnyGX_yldhMWMAps-4rOSdzTvO&index=15'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 2,
+                    maxItems: 50,
+                    expectedSelectedTrack: 1
+                },
+                metadata: {
+                    identifier: { op: 'equals', value: 'eHKoKmM-IgQ' }
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'track']
+            }
+        },
+        {
+            id: 'youtube.playlist.invalid_index_fallback',
+            name: 'Out-of-bounds index falls back safely to initial track',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/playlist?list=PLKNR-cZEnyGX_yldhMWMAps-4rOSdzTvO&index=9999'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 2,
+                    maxItems: 50,
+                    expectedSelectedTrack: 0
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'track']
+            }
+        },
+        {
+            id: 'youtube.search.video_standard',
+            name: 'YouTube standard search query (ytsearch)',
+            input: {
+                type: 'search',
+                value: 'blender foundation sintel open movie',
+                searchType: 'ytsearch'
+            },
+            expect: {
+                result: {
+                    type: 'search'
+                },
+                collection: {
+                    minItems: 1,
+                    maxItems: 50,
+                    selectTrackForStream: 'first'
+                }
+            },
+            forbid: {
+                resultTypes: ['empty']
+            }
+        },
+        {
+            id: 'youtube.search.music',
+            name: 'YouTube Music search query (ytmsearch)',
+            input: {
+                type: 'search',
+                value: 'kevin macleod sneaky snitch',
+                searchType: 'ytmsearch'
+            },
+            expect: {
+                result: {
+                    type: 'search'
+                },
+                collection: {
+                    minItems: 1,
+                    maxItems: 50,
+                    selectTrackForStream: 'first'
+                }
+            },
+            forbid: {
+                resultTypes: ['empty']
+            }
+        },
+        {
+            id: 'youtube.search.video_ncs',
+            name: 'Alternative YouTube standard search query (ytsearch)',
+            input: {
+                type: 'search',
+                value: 'nocopyrightsounds cartoon on & on',
+                searchType: 'ytsearch'
+            },
+            expect: {
+                result: {
+                    type: 'search'
+                },
+                collection: {
+                    minItems: 1,
+                    maxItems: 50,
+                    selectTrackForStream: 'first'
+                }
+            },
+            forbid: {
+                resultTypes: ['empty']
+            }
+        },
+        {
+            id: 'youtube.recommendations_ncs',
+            name: 'YouTube track recommendations query for NCS track (ytrec)',
+            input: {
+                type: 'search',
+                value: 'K4DyBUG242c',
+                searchType: 'ytrec'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 1,
+                    maxItems: 50,
+                    selectTrackForStream: 'first'
+                }
+            },
+            forbid: {
+                resultTypes: ['empty']
+            }
+        },
+        {
+            id: 'youtube.recommendations_bgm',
+            name: 'YouTube track recommendations query for BGM track (ytrec)',
+            input: {
+                type: 'search',
+                value: '7-rXQALDv-4',
+                searchType: 'ytrec'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 1,
+                    maxItems: 50,
+                    selectTrackForStream: 'first'
+                }
+            },
+            forbid: {
+                resultTypes: ['empty']
+            }
+        },
+        {
+            id: 'youtube.url.search_music',
+            name: 'YouTube Music browser search URL resolution (/search?q=...)',
+            input: {
+                type: 'resolve',
+                value: 'https://music.youtube.com/search?q=Flua+em+mim+Esther+e+Alexsander+L%C3%BAcio'
+            },
+            expect: {
+                result: {
+                    type: 'search'
+                },
+                collection: {
+                    minItems: 1
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'error']
+            }
+        },
+        {
+            id: 'youtube.url.search_standard',
+            name: 'YouTube standard browser search URL resolution (/results?search_query=...)',
+            input: {
+                type: 'resolve',
+                value: 'https://www.youtube.com/results?search_query=nocopyrightsounds+cartoon'
+            },
+            expect: {
+                result: {
+                    type: 'search'
+                },
+                collection: {
+                    minItems: 1
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'error']
+            }
+        },
+        {
+            id: 'youtube.url.browse_album',
+            name: 'YouTube Music browse album URL resolution (/browse/MPREb_...)',
+            input: {
+                type: 'resolve',
+                value: 'https://music.youtube.com/browse/MPREb_9NVCyyrFYjX'
+            },
+            expect: {
+                result: {
+                    type: 'playlist'
+                },
+                collection: {
+                    minItems: 1
+                }
+            },
+            forbid: {
+                resultTypes: ['empty', 'error']
+            }
+        }
+    ];
     /** Reference to the global NodeLink context used for configuration, caching, and source delegation. */
     nodelink;
     /** YouTube-specific configuration block from `nodelink.options.sources.youtube`. */
@@ -192,9 +865,9 @@ export default class YouTubeSource {
         this.searchTerms = ['ytsearch', 'ytmsearch'];
         this.recommendationTerm = ['ytrec'];
         this.patterns = [
-            /^https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=[\w-]+(?:&list=[\w-]+)?|playlist\?list=[\w-]+|live\/[\w-]+)|youtu\.be\/[\w-]+)/,
-            /^https?:\/\/(?:www\.)?youtube\.com\/shorts\/[\w-]+/,
-            /^https?:\/\/music\.youtube\.com\/(?:watch\?v=[\w-]+(?:&list=[\w-]+)?|playlist\?list=[\w-]+)/
+            /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=[\w-]+(?:&list=[\w-]+)?|playlist\?list=[\w-]+|live\/[\w-]+|results\?(?:[^#]*&)?(?:search_query|q)=[^&#]+|browse\/[\w-]+)|youtu\.be\/[\w-]+)/,
+            /^https?:\/\/(?:www\.|m\.)?youtube\.com\/shorts\/[\w-]+/,
+            /^https?:\/\/music\.youtube\.com\/(?:watch\?v=[\w-]+(?:&list=[\w-]+)?|playlist\?list=[\w-]+|search\?(?:[^#]*&)?(?:q|search_query)=[^&#]+|browse\/[\w-]+)/
         ];
         this.priority = 100;
         this.clients = {};
@@ -576,6 +1249,92 @@ export default class YouTubeSource {
      * @returns Promise resolving to a source result with track/playlist data or an exception.
      */
     async resolve(url, type) {
+        try {
+            const parsedUrl = new URL(url);
+            if (parsedUrl.hostname === 'music.youtube.com' &&
+                parsedUrl.pathname === '/search') {
+                const query = parsedUrl.searchParams.get('q') ||
+                    parsedUrl.searchParams.get('search_query');
+                if (query) {
+                    logger('debug', 'YouTube', `Resolved YouTube Music search URL to query: "${query}"`);
+                    return await this.search(query, 'ytmsearch');
+                }
+            }
+            if ((parsedUrl.hostname === 'www.youtube.com' ||
+                parsedUrl.hostname === 'youtube.com' ||
+                parsedUrl.hostname === 'm.youtube.com') &&
+                (parsedUrl.pathname === '/results' || parsedUrl.pathname === '/search')) {
+                const query = parsedUrl.searchParams.get('search_query') ||
+                    parsedUrl.searchParams.get('q');
+                if (query) {
+                    logger('debug', 'YouTube', `Resolved YouTube search URL to query: "${query}"`);
+                    return await this.search(query, 'ytsearch');
+                }
+            }
+            if ((parsedUrl.hostname === 'music.youtube.com' ||
+                parsedUrl.hostname === 'www.youtube.com' ||
+                parsedUrl.hostname === 'youtube.com' ||
+                parsedUrl.hostname === 'm.youtube.com') &&
+                parsedUrl.pathname.startsWith('/browse/')) {
+                const browseId = parsedUrl.pathname
+                    .slice('/browse/'.length)
+                    .split('/')[0];
+                if (browseId) {
+                    logger('debug', 'YouTube', `Resolving YouTube browse URL with browseId: "${browseId}"`);
+                    if (browseId.startsWith('VL')) {
+                        const playlistId = browseId.slice(2);
+                        const targetUrl = parsedUrl.hostname === 'music.youtube.com'
+                            ? `https://music.youtube.com/playlist?list=${playlistId}`
+                            : `https://www.youtube.com/playlist?list=${playlistId}`;
+                        return await this.resolve(targetUrl, type);
+                    }
+                    const isMusic = parsedUrl.hostname === 'music.youtube.com';
+                    const clientContext = isMusic
+                        ? (this.clients.WebRemix?.getClient(this.ytContext) ??
+                            this.clients.Web?.getClient(this.ytContext))
+                        : this.clients.Web?.getClient(this.ytContext);
+                    const endpoint = isMusic
+                        ? 'https://music.youtube.com/youtubei/v1/browse'
+                        : 'https://www.youtube.com/youtubei/v1/browse';
+                    const proxy = this.getProxy();
+                    const startedAt = Date.now();
+                    const { body, statusCode } = await makeRequest(endpoint, {
+                        method: 'POST',
+                        body: {
+                            context: clientContext,
+                            browseId
+                        },
+                        headers: {
+                            'User-Agent': clientContext?.client?.userAgent || '',
+                            'X-Goog-Api-Format-Version': '2'
+                        },
+                        disableBodyCompression: true,
+                        proxy: proxy
+                    });
+                    this.reportProxyStatus(proxy, statusCode === 200, statusCode ?? 0, Date.now() - startedAt);
+                    if (statusCode === 200 && body && typeof body === 'object') {
+                        const typedBody = body;
+                        const microformat = typedBody.microformat;
+                        const canonicalUrl = microformat?.microformatDataRenderer?.urlCanonical;
+                        if (canonicalUrl && canonicalUrl !== url) {
+                            return await this.resolve(canonicalUrl, type);
+                        }
+                        const bodyStr = JSON.stringify(body);
+                        const playlistMatch = bodyStr.match(/"watchPlaylistEndpoint":\s*\{\s*"playlistId":\s*"([^"]+)"/);
+                        if (playlistMatch?.[1]) {
+                            const targetUrl = isMusic
+                                ? `https://music.youtube.com/playlist?list=${playlistMatch[1]}`
+                                : `https://www.youtube.com/playlist?list=${playlistMatch[1]}`;
+                            return await this.resolve(targetUrl, type);
+                        }
+                    }
+                    return { loadType: 'empty', data: {} };
+                }
+            }
+        }
+        catch {
+            // not a valid URL, continue standard flow
+        }
         const result = await this._resolveWorker(url, type);
         if (result.loadType === 'playlist') {
             await this._applyPlaylistMeta(url, result.data);
@@ -706,6 +1465,10 @@ export default class YouTubeSource {
                                 fallbackUrl = `https://www.youtube.com/playlist?list=${listId}`;
                                 if (videoId) {
                                     fallbackUrl += `&v=${videoId}`;
+                                }
+                                const indexMatch = url.match(/[?&]index=(\d+)/);
+                                if (indexMatch) {
+                                    fallbackUrl += `&index=${indexMatch[1]}`;
                                 }
                             }
                             else {
@@ -2342,6 +3105,9 @@ export default class YouTubeSource {
                     this.reportProxyStatus(proxyToUse, !result.error && result.statusCode === 206, result.statusCode || 0, Date.now() - fetchStartTime);
                     if (result.error ||
                         (result.statusCode !== 200 && result.statusCode !== 206)) {
+                        /* INFO: Release rejected responses before retrying or refreshing the URL. */
+                        const responseStream = result.stream;
+                        responseStream?.destroy();
                         if (result.statusCode === 416) {
                             if (totalBytesReceived >= totalContentLength) {
                                 logger('debug', 'YouTube', `HTTP 416 Range Not Satisfiable at ${totalBytesReceived}/${totalContentLength} bytes -- stream completed`);
@@ -2604,5 +3370,127 @@ export default class YouTubeSource {
      */
     async handleLiveChat(socket, id) {
         return this.liveChat.handleConnection(socket, id);
+    }
+    /**
+     * Executes an operation for a specific YouTube client variant in complete isolation.
+     * Standardized implementation of SourceVariantHandler.
+     */
+    async executeVariant(variant, track, streamSpec) {
+        const client = this.clients[variant.id];
+        if (!client) {
+            return {
+                variant: variant.id,
+                resolved: false,
+                error: new Error(`Variant client "${variant.id}" is not available on YouTube source`)
+            };
+        }
+        try {
+            const urlData = await client.getTrackUrl(track, this.ytContext, this.cipherManager, null, null);
+            if (!urlData || urlData.exception) {
+                return {
+                    variant: variant.id,
+                    resolved: false,
+                    error: urlData?.exception?.message || 'Client returned no track URL data'
+                };
+            }
+            const hasUrl = Boolean(urlData.url);
+            const hasSabr = Boolean(urlData.additionalData?.sabr || urlData.protocol === 'sabr');
+            if (!hasUrl && !hasSabr) {
+                return {
+                    variant: variant.id,
+                    resolved: false,
+                    error: 'Client produced neither a direct URL nor SABR stream data'
+                };
+            }
+            let container = 'unknown';
+            let codec = 'unknown';
+            const formatStr = typeof urlData.format === 'string' ? urlData.format.toLowerCase() : '';
+            if (formatStr.includes('webm') ||
+                (urlData.itag && [249, 250, 251].includes(urlData.itag))) {
+                container = 'webm';
+                codec = 'opus';
+            }
+            else if (formatStr.includes('mp4') ||
+                formatStr.includes('m4a') ||
+                (urlData.itag && [139, 140, 18].includes(urlData.itag))) {
+                container = 'mp4';
+                codec = 'aac';
+            }
+            else if (hasSabr) {
+                container = 'webm';
+                codec = 'opus';
+            }
+            if (!streamSpec?.required) {
+                return {
+                    variant: variant.id,
+                    resolved: true,
+                    track: urlData.newTrack?.info || track,
+                    container,
+                    codec
+                };
+            }
+            if (hasSabr) {
+                return {
+                    variant: variant.id,
+                    resolved: true,
+                    skipped: true,
+                    skipReason: 'SABR streaming skipped for now',
+                    track: urlData.newTrack?.info || track,
+                    container: 'webm',
+                    codec: 'opus'
+                };
+            }
+            const clientUa = client.getClient?.(this.ytContext)?.client?.userAgent ||
+                (typeof client.userAgent === 'string' ? client.userAgent : undefined);
+            const userAgent = typeof clientUa === 'string'
+                ? clientUa
+                : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+            const res = await fetch(urlData.url, {
+                headers: {
+                    'User-Agent': userAgent
+                }
+            });
+            const headersRecord = {};
+            res.headers.forEach((val, key) => {
+                headersRecord[key.toLowerCase()] = val;
+            });
+            if (res.status !== 200 && res.status !== 206) {
+                const text = await res.text();
+                return {
+                    variant: variant.id,
+                    resolved: true,
+                    track: urlData.newTrack?.info || track,
+                    httpStatus: res.status,
+                    headers: headersRecord,
+                    error: `HTTP ${res.status}: ${text.slice(0, 300)}`
+                };
+            }
+            const cl = headersRecord['content-length'];
+            const cr = headersRecord['content-range'];
+            const contentLength = cl ? Number.parseInt(cl, 10) : undefined;
+            return {
+                variant: variant.id,
+                resolved: true,
+                track: urlData.newTrack?.info || track,
+                stream: res.body
+                    ? Readable.fromWeb(res.body)
+                    : undefined,
+                httpStatus: res.status,
+                headers: headersRecord,
+                contentLength: Number.isFinite(contentLength)
+                    ? contentLength
+                    : undefined,
+                contentRange: cr,
+                container,
+                codec
+            };
+        }
+        catch (err) {
+            return {
+                variant: variant.id,
+                resolved: false,
+                error: err instanceof Error ? err : String(err)
+            };
+        }
     }
 }
