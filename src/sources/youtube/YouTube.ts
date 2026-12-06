@@ -38,6 +38,7 @@ import {
   getBestMatch,
   http1makeRequest,
   logger,
+  MIRROR_MIN_SCORE,
   makeRequest
 } from '../../utils.ts'
 import CipherManager from './CipherManager.ts'
@@ -2598,10 +2599,12 @@ export default class YouTubeSource implements SourceVariantHandler {
       'applemusic',
       'eternalbox',
       'flowery',
+      'gaana',
       'genius',
       'google-tts',
       'http',
       'instagram',
+      'jiosaavn',
       'kwai',
       'lastfm',
       'lazypytts',
@@ -2640,9 +2643,7 @@ export default class YouTubeSource implements SourceVariantHandler {
       ...defaultSources,
       'soundcloud',
       'deezer',
-      'jiosaavn',
       'qobuz',
-      'gaana',
       'vkmusic',
       'yandexmusic',
       'audiomack',
@@ -2693,7 +2694,9 @@ export default class YouTubeSource implements SourceVariantHandler {
             continue
           }
 
-          const bestMatch = getBestMatch(search.data, decodedTrack)
+          const bestMatch = getBestMatch(search.data, decodedTrack, {
+            minScore: MIRROR_MIN_SCORE
+          })
           const bestInfo = (bestMatch as { info?: TrackInfo })?.info
           if (
             !bestInfo ||

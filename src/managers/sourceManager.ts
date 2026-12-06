@@ -23,19 +23,18 @@ import type {
   TrackStreamResult,
   TrackUrlResult
 } from '../typings/sources/source.types.ts'
-import { getBestMatch, logger, normalizeIsrc } from '../utils.ts'
+import {
+  getBestMatch,
+  logger,
+  MIRROR_MIN_SCORE,
+  normalizeIsrc
+} from '../utils.ts'
 
 /**
  * Sources able to resolve an ISRC to the exact recording. Plain text search
  * engines are deliberately excluded, they treat an ISRC as free text.
  */
 const ISRC_CAPABLE_SOURCES = ['dzisrc', 'qbisrc']
-
-/**
- * Score a search based mirror candidate has to reach. Roughly corresponds to a
- * mostly matching title plus either a matching author or a matching duration.
- */
-const MIRROR_MIN_SCORE = 150
 
 /**
  * Cache namespace holding the resolved stand-in for a non streamable track.

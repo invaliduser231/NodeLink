@@ -2796,6 +2796,12 @@ export function normalizeIsrc(value: unknown): string | null {
 const MIN_TITLE_OVERLAP = 0.5
 
 /**
+ * Score a search based mirror candidate has to reach. Roughly corresponds to a
+ * mostly matching title plus either a matching author or a matching duration.
+ */
+export const MIRROR_MIN_SCORE = 150
+
+/**
  * Selects the best match from a list of track candidates.
  *
  * Scoring factors include word overlap, spec keywords, author similarity,

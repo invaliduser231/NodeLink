@@ -14,7 +14,16 @@ const mirror = (
   }
 )._tryMirrorSourceTrackUrl
 
-function createContext() {
+const FRED_RESULT = {
+  title: 'Fred And RUFUS.. AGAIN',
+  author: 'Fred again..',
+  length: 910000
+}
+
+function createContext(
+  results: Record<string, unknown>[] = [FRED_RESULT],
+  enabledSources: string[] = ['soundcloud']
+) {
   const searches: string[] = []
   const context = {
     mirrorFallbackInFlight: new Set<string>(),
@@ -22,7 +31,9 @@ function createContext() {
     nodelink: {
       options: {
         search: { defaultSource: 'soundcloud' },
-        sources: { soundcloud: { enabled: true } }
+        sources: Object.fromEntries(
+          enabledSources.map((name) => [name, { enabled: true }])
+        )
       },
       sources: {
         getSource: () => ({ search: () => null, getTrackUrl: () => null }),
@@ -30,16 +41,9 @@ function createContext() {
           searches.push(name)
           return {
             loadType: 'search',
-            data: [
-              {
-                info: {
-                  title: 'Fred And RUFUS.. AGAIN',
-                  author: 'Fred again..',
-                  sourceName: 'soundcloud',
-                  length: 910000
-                }
-              }
-            ]
+            data: results.map((info) => ({
+              info: { ...info, sourceName: name }
+            }))
           }
         },
         getTrackUrl: async () => ({ url: 'https://example.com/a.mp3' })
@@ -73,4 +77,39 @@ test('regular tracks still fall back to another source', async () => {
   })) as { newTrack?: { info?: { sourceName?: string } } } | null
   assert.equal(result?.newTrack?.info?.sourceName, 'soundcloud')
   assert.deepEqual(searches, ['soundcloud'])
+})
+
+test('unrelated search results are not played instead of the track', async () => {
+  const { context, searches } = createContext([
+    {
+      title: 'Never Ending (From "Mayan - Chapter 1")',
+      author: 'Anirudh Ravichander',
+      length: 201000
+    }
+  ])
+  const result = await mirror.call(context, {
+    identifier: '1SqHN5u5F5U',
+    title: 'Legendary Fortnite OG Dances From Chapter 1 (Fortnite OG)',
+    author: 'Bullet',
+    isStream: false,
+    length: 834000
+  })
+  assert.equal(result, null)
+  assert.deepEqual(searches, ['soundcloud'])
+})
+
+test('jiosaavn and gaana are never used as fallback sources', async () => {
+  const { context, searches } = createContext(
+    [FRED_RESULT],
+    ['jiosaavn', 'gaana']
+  )
+  const result = await mirror.call(context, {
+    identifier: 'abc',
+    title: 'Fred And RUFUS.. AGAIN',
+    author: 'Fred again..',
+    isStream: false,
+    length: 910000
+  })
+  assert.equal(result, null)
+  assert.deepEqual(searches, [])
 })
