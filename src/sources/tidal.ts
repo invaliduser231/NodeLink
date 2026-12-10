@@ -687,14 +687,16 @@ export default class TidalSource {
    * @returns Playlist payload.
    */
   private async resolveArtist(id: string): Promise<SourceResult> {
-    if (this.hifiApis.length === 0) {
+    const official = await this.resolveArtistTopTracks(id).catch((error) => {
       logger(
         'warn',
         'Tidal',
-        `No hifi APIs configured, cannot load artist ${id}`
+        `Artist top tracks fetch failed for ${id}: ${this.getErrorMessage(error)}`
       )
-      return { loadType: 'empty', data: {} }
-    }
+      return null
+    })
+    if (official) return official
+    if (this.hifiApis.length === 0) return { loadType: 'empty', data: {} }
 
     const baseUrl = this.hifiApis[0]
     if (!baseUrl) return { loadType: 'empty', data: {} }
@@ -740,6 +742,37 @@ export default class TidalSource {
       'Tidal',
       `Loaded ${tracks.length} tracks for artist "${name}"`
     )
+    return {
+      loadType: 'playlist',
+      data: {
+        info: { name, selectedTrack: 0 },
+        tracks,
+        pluginInfo: {} as Record<string, unknown>
+      }
+    }
+  }
+
+  private async resolveArtistTopTracks(
+    id: string
+  ): Promise<SourceResult | null> {
+    const [info, top] = await Promise.all([
+      this.getJson(`artists/${id}`),
+      this.getJson(`artists/${id}/toptracks`, { limit: 50 })
+    ])
+    const tracks = this.asArrayRecords(top?.items)
+      .map((item) => this.buildTrack(item))
+      .filter(
+        (
+          item
+        ): item is {
+          encoded: string
+          info: TrackInfo
+          pluginInfo: Record<string, unknown>
+        } => item !== null
+      )
+    if (tracks.length === 0) return null
+
+    const name = this.asString(info?.name) || `Artist ${id}`
     return {
       loadType: 'playlist',
       data: {
