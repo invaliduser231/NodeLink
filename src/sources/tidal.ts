@@ -175,7 +175,7 @@ export default class TidalSource {
     this.nodelink = nodelink
     const sourceConfig = this.asRecord(this.nodelink.options.sources?.tidal)
     this.config = sourceConfig || {}
-    this.searchTerms = ['tdsearch']
+    this.searchTerms = []
     this.recommendationTerm = ['tdrec']
     this.patterns = [
       /^https?:\/\/(?:(?:listen|www)\.)?tidal\.com\/(?:browse\/)?(?<type>album|track|playlist|mix|artist)\/(?<id>[a-zA-Z0-9-]+)(?:\/[a-zA-Z0-9/_-]*)?(?:\?.*)?$/
